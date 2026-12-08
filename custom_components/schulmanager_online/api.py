@@ -48,14 +48,9 @@ class SchulmanagerAPI:
     async def authenticate(self, *, institution_id: Optional[int] = None) -> None:
         """Authenticate with the API. Pass institution_id to select a school when required."""
         try:
-            # Get salt (pass institution_id for multi-school accounts)
-            salt = await self._get_salt(institution_id=institution_id)
-            
-            # Generate salted hash
-            salted_hash = self._generate_salted_hash(self.password, salt)
-            
-            # Login
-            await self._login(salted_hash, institution_id=institution_id)
+            # Schulmanager removed /api/get-salt (late Nov/Dec 2026). The web client
+            # now posts the plain password to /api/login without a salted hash.
+            await self._login(institution_id=institution_id)
             
         except Exception as e:
             _LOGGER.error("Authentication failed: %s", e)
@@ -128,21 +123,28 @@ class SchulmanagerAPI:
         except Exception as e:
             raise SchulmanagerAPIError(f"Hash generation failed: {e}") from e
 
-    async def _login(self, salted_hash: str, *, institution_id: Optional[int] = None) -> None:
-        """Login with salted hash."""
+    async def _login(self, *, institution_id: Optional[int] = None) -> None:
+        """Login the same way the current web client does (no salt/hash)."""
         payload = {
             "emailOrUsername": self.email,
             "password": self.password,
-            "hash": salted_hash,
             "mobileApp": False,
             "institutionId": institution_id,
         }
         
         async with self.session.post(LOGIN_URL, json=payload) as response:
+            if response.status == 401:
+                raise SchulmanagerAPIError("Login failed: 401 (wrong email or password)")
             if response.status != 200:
                 raise SchulmanagerAPIError(f"Login failed: {response.status}")
             
             data = await response.json()
+            if isinstance(data, dict) and (
+                data.get("requireTwoFactorEmailCode") or data.get("requireTOTP")
+            ):
+                raise SchulmanagerAPIError(
+                    "Login requires a two-factor code, which this integration does not support"
+                )
             # Handle multi-school accounts first
             if isinstance(data, dict) and "multipleAccounts" in data:
                 accounts = data.get("multipleAccounts") or []
